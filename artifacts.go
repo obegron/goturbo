@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -10,8 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/golang-jwt/jwt/v5"
 )
 
 func handleArtifacts(w http.ResponseWriter, r *http.Request) {
@@ -49,47 +46,10 @@ func handleArtifactsStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !config.NoSecurity && !config.NoSecurityRead {
-		authHeader := r.Header.Get("Authorization")
-		if authHeader == "" {
-			http.Error(w, "Missing Authorization header", http.StatusUnauthorized)
-			return
-		}
-		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
-
-		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-				if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
-					return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-				}
-			}
-			if staticKey != nil {
-				return staticKey, nil
-			}
-			return keyManager.GetKey(token)
-		})
-		if err != nil || !token.Valid {
+		if _, err := parseAndValidateAuthToken(r); err != nil {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			log.Printf("Auth failed for GET /v8/artifacts/status: %v", err)
 			return
-		}
-
-		if config.RequiredAudience != "" {
-			audiences, err := token.Claims.GetAudience()
-			if err != nil {
-				http.Error(w, "Invalid Audience", http.StatusUnauthorized)
-				return
-			}
-			validAud := false
-			for _, aud := range audiences {
-				if aud == config.RequiredAudience {
-					validAud = true
-					break
-				}
-			}
-			if !validAud {
-				http.Error(w, "Invalid Audience", http.StatusUnauthorized)
-				return
-			}
 		}
 	}
 
@@ -115,48 +75,11 @@ func getArtifact(w http.ResponseWriter, r *http.Request, hash string) {
 
 	// Authentication for Read (if enabled)
 	if !config.NoSecurity && !config.NoSecurityRead {
-		authHeader := r.Header.Get("Authorization")
-		if authHeader == "" {
-			http.Error(w, "Missing Authorization header", http.StatusUnauthorized)
-			return
-		}
-		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
-
-		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-				if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
-					return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-				}
-			}
-			if staticKey != nil {
-				return staticKey, nil
-			}
-			return keyManager.GetKey(token)
-		})
-		if err != nil || !token.Valid {
+		token, err := parseAndValidateAuthToken(r)
+		if err != nil {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			log.Printf("Auth failed for GET %s [%s]: %v", hash, teamID, err)
 			return
-		}
-
-		// Audience Check
-		if config.RequiredAudience != "" {
-			audiences, err := token.Claims.GetAudience()
-			if err != nil {
-				http.Error(w, "Invalid Audience", http.StatusUnauthorized)
-				return
-			}
-			validAud := false
-			for _, aud := range audiences {
-				if aud == config.RequiredAudience {
-					validAud = true
-					break
-				}
-			}
-			if !validAud {
-				http.Error(w, "Invalid Audience", http.StatusUnauthorized)
-				return
-			}
 		}
 
 		// Check access
@@ -212,56 +135,12 @@ func putArtifact(w http.ResponseWriter, r *http.Request, hash string) {
 
 	// Authentication
 	if !config.NoSecurity {
-		authHeader := r.Header.Get("Authorization")
-		if authHeader == "" {
-			atomic.AddUint64(&turboPutErrors, 1)
-			http.Error(w, "Missing Authorization header", http.StatusUnauthorized)
-			return
-		}
-		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
-
-		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-				if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
-					return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-				}
-			}
-			if staticKey != nil {
-				return staticKey, nil
-			}
-			return keyManager.GetKey(token)
-		})
-
-		if err != nil || !token.Valid {
+		token, err := parseAndValidateAuthToken(r)
+		if err != nil {
 			atomic.AddUint64(&turboPutErrors, 1)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			log.Printf("Auth failed for %s [%s]: %v", hash, teamID, err)
 			return
-		}
-
-		// Audience Check
-		if config.RequiredAudience != "" {
-			audiences, err := token.Claims.GetAudience()
-			if err != nil {
-				atomic.AddUint64(&turboPutErrors, 1)
-				http.Error(w, "Invalid Audience", http.StatusUnauthorized)
-				log.Printf("Auth failed for %s [%s]: failed to parse audience", hash, teamID)
-				return
-			}
-
-			validAud := false
-			for _, aud := range audiences {
-				if aud == config.RequiredAudience {
-					validAud = true
-					break
-				}
-			}
-			if !validAud {
-				atomic.AddUint64(&turboPutErrors, 1)
-				http.Error(w, "Invalid Audience", http.StatusUnauthorized)
-				log.Printf("Auth failed for %s [%s]: invalid audience %v (required: %s)", hash, teamID, audiences, config.RequiredAudience)
-				return
-			}
 		}
 
 		// Check access
@@ -329,6 +208,7 @@ func cleanupLoop() {
 	ticker := time.NewTicker(1 * time.Hour)
 	for range ticker.C {
 		cleanup()
+		resyncCacheMetrics()
 	}
 }
 

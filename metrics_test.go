@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 )
@@ -27,5 +29,31 @@ func TestRecordMavenMetrics(t *testing.T) {
 	}
 	if got := atomic.LoadUint64(&mavenPutErrors); got != 1 {
 		t.Fatalf("mavenPutErrors = %d, want 1", got)
+	}
+}
+
+func TestResyncCacheMetricsCorrectsCounters(t *testing.T) {
+	setupTest(t)
+
+	atomic.StoreUint64(&totalFiles, 99)
+	atomic.StoreUint64(&totalBytes, 99)
+
+	if err := os.MkdirAll(filepath.Join(config.CacheDir, "team-a"), 0755); err != nil {
+		t.Fatalf("failed to create cache dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(config.CacheDir, "team-a", "one"), []byte("abc"), 0644); err != nil {
+		t.Fatalf("failed to write cache file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(config.CacheDir, "team-a", "two"), []byte("defg"), 0644); err != nil {
+		t.Fatalf("failed to write cache file: %v", err)
+	}
+
+	resyncCacheMetrics()
+
+	if got := atomic.LoadUint64(&totalFiles); got != 2 {
+		t.Fatalf("totalFiles = %d, want 2", got)
+	}
+	if got := atomic.LoadUint64(&totalBytes); got != 7 {
+		t.Fatalf("totalBytes = %d, want 7", got)
 	}
 }

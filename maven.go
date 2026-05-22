@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-
-	"github.com/golang-jwt/jwt/v5"
 )
 
 func handleMaven(w http.ResponseWriter, r *http.Request) {
@@ -49,12 +47,6 @@ func handleMaven(w http.ResponseWriter, r *http.Request) {
 	}
 
 	namespaceDir := filepath.Join(config.CacheDir, "maven", namespace)
-	if err := os.MkdirAll(namespaceDir, 0755); err != nil {
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		log.Printf("Failed to create Maven namespace dir %s: %v", namespace, err)
-		return
-	}
-
 	artifactPath := filepath.Join(namespaceDir, filepath.Clean(relPath))
 	if artifactPath == namespaceDir {
 		http.Error(w, "Invalid Maven path", http.StatusBadRequest)
@@ -201,53 +193,4 @@ func isReadLikeMavenMethod(method string) bool {
 	default:
 		return false
 	}
-}
-
-func parseAndValidateAuthToken(r *http.Request) (*jwt.Token, error) {
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
-		return nil, fmt.Errorf("missing Authorization header")
-	}
-	if !strings.HasPrefix(authHeader, "Bearer ") {
-		return nil, fmt.Errorf("invalid Authorization scheme")
-	}
-	tokenString := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-	if tokenString == "" {
-		return nil, fmt.Errorf("missing bearer token")
-	}
-
-	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-			if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
-				return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-			}
-		}
-		if staticKey != nil {
-			return staticKey, nil
-		}
-		return keyManager.GetKey(token)
-	})
-	if err != nil || !token.Valid {
-		return nil, fmt.Errorf("invalid token: %w", err)
-	}
-
-	if config.RequiredAudience != "" {
-		audiences, err := token.Claims.GetAudience()
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse audience: %w", err)
-		}
-
-		validAud := false
-		for _, aud := range audiences {
-			if aud == config.RequiredAudience {
-				validAud = true
-				break
-			}
-		}
-		if !validAud {
-			return nil, fmt.Errorf("invalid audience: %v", audiences)
-		}
-	}
-
-	return token, nil
 }

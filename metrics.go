@@ -27,6 +27,20 @@ var (
 
 func InitCacheMetrics() {
 	log.Printf("Initializing cache metrics from %s...", config.CacheDir)
+	count, size := scanCacheMetrics()
+	atomic.StoreUint64(&totalFiles, count)
+	atomic.StoreUint64(&totalBytes, size)
+	log.Printf("Cache initialized: %d files, %d bytes", count, size)
+}
+
+func resyncCacheMetrics() {
+	count, size := scanCacheMetrics()
+	atomic.StoreUint64(&totalFiles, count)
+	atomic.StoreUint64(&totalBytes, size)
+	log.Printf("Cache metrics resynced: %d files, %d bytes", count, size)
+}
+
+func scanCacheMetrics() (uint64, uint64) {
 	var count uint64
 	var size uint64
 	filepath.WalkDir(config.CacheDir, func(path string, d os.DirEntry, err error) error {
@@ -41,9 +55,7 @@ func InitCacheMetrics() {
 		size += uint64(info.Size())
 		return nil
 	})
-	atomic.StoreUint64(&totalFiles, count)
-	atomic.StoreUint64(&totalBytes, size)
-	log.Printf("Cache initialized: %d files, %d bytes", count, size)
+	return count, size
 }
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {

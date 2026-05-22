@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/golang-jwt/jwt/v5"
 )
 
 func handleBulk(w http.ResponseWriter, r *http.Request) {
@@ -42,27 +40,8 @@ func handleBulk(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Authentication & Authorization (Admin only)
 	if !config.NoSecurity {
-		authHeader := r.Header.Get("Authorization")
-		if authHeader == "" {
-			http.Error(w, "Missing Authorization header", http.StatusUnauthorized)
-			return
-		}
-		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
-
-		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-			// Allow parsing with registered keys (same as artifacts.go)
-			if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-				if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
-					return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-				}
-			}
-			if staticKey != nil {
-				return staticKey, nil
-			}
-			return keyManager.GetKey(token)
-		})
-
-		if err != nil || !token.Valid {
+		token, err := parseAndValidateAuthToken(r)
+		if err != nil {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			log.Printf("Bulk Auth failed: %v", err)
 			return

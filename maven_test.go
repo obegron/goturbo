@@ -78,6 +78,23 @@ func TestHandleMaven_NoSecurity_HeadNamespaceProbe(t *testing.T) {
 	}
 }
 
+func TestHandleMaven_ReadMissDoesNotCreateNamespaceDir(t *testing.T) {
+	setupTest(t)
+
+	req := httptest.NewRequest("GET", "/maven/team-a/missing.bin", nil)
+	res := httptest.NewRecorder()
+	handleMaven(res, req)
+
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing artifact, got %d", res.Code)
+	}
+
+	namespaceDir := filepath.Join(config.CacheDir, "maven", "team-a")
+	if _, err := os.Stat(namespaceDir); !os.IsNotExist(err) {
+		t.Fatalf("expected read miss not to create %s, stat err = %v", namespaceDir, err)
+	}
+}
+
 func TestHandleMaven_Security(t *testing.T) {
 	setupTest(t)
 	config.NoSecurity = false

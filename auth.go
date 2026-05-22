@@ -13,11 +13,14 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
 // --- JWKS Implementation ---
+
+const jwksHTTPTimeout = 10 * time.Second
 
 type JWK struct {
 	Kid string `json:"kid"`
@@ -37,6 +40,7 @@ type JWKSManager struct {
 	trustedIssuers map[string][]string    // issuer -> []discoveryURL
 	keys           map[string]interface{} // Map "issuer|kid" -> PublicKey
 	mu             sync.RWMutex
+	refreshMu      sync.Mutex
 }
 
 func NewJWKSManager(issuers []string) *JWKSManager {
@@ -96,7 +100,18 @@ func (m *JWKSManager) GetKey(token *jwt.Token) (interface{}, error) {
 		return pubKey, nil
 	}
 
-	// Fetch and update cache
+	// Fetch and update cache. Keep one refresh in flight per manager so a slow
+	// identity provider does not make every request do the same network work.
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+
+	m.mu.RLock()
+	pubKey, exists = m.keys[keyID]
+	m.mu.RUnlock()
+	if exists {
+		return pubKey, nil
+	}
+
 	if err := m.refreshKeys(iss); err != nil {
 		return nil, err
 	}
@@ -113,7 +128,7 @@ func (m *JWKSManager) GetKey(token *jwt.Token) (interface{}, error) {
 }
 
 func (m *JWKSManager) refreshKeys(issuer string) error {
-	client := &http.Client{}
+	client := &http.Client{Timeout: jwksHTTPTimeout}
 	if config.InsecureSkipVerify {
 		client.Transport = &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
@@ -265,6 +280,50 @@ func parseECPublicKey(crv, xStr, yStr string) (*ecdsa.PublicKey, error) {
 	y := new(big.Int).SetBytes(yBytes)
 
 	return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
+}
+
+func parseAndValidateAuthToken(r *http.Request) (*jwt.Token, error) {
+	authHeader := r.Header.Get("Authorization")
+	if authHeader == "" {
+		return nil, fmt.Errorf("missing Authorization header")
+	}
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		return nil, fmt.Errorf("invalid Authorization scheme")
+	}
+	tokenString := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if tokenString == "" {
+		return nil, fmt.Errorf("missing bearer token")
+	}
+
+	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
+			if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
+				return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+			}
+		}
+		if staticKey != nil {
+			return staticKey, nil
+		}
+		return keyManager.GetKey(token)
+	})
+	if err != nil || !token.Valid {
+		return nil, fmt.Errorf("invalid token: %w", err)
+	}
+
+	if config.RequiredAudience != "" {
+		audiences, err := token.Claims.GetAudience()
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse audience: %w", err)
+		}
+		for _, aud := range audiences {
+			if aud == config.RequiredAudience {
+				return token, nil
+			}
+		}
+		return nil, fmt.Errorf("invalid audience: %v", audiences)
+	}
+
+	return token, nil
 }
 
 func hasAccess(token *jwt.Token, namespace string, operation string, hash string) bool {
