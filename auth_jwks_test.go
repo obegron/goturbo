@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -53,8 +54,13 @@ func TestParseECPublicKey(t *testing.T) {
 	publicKey := &privateKey.PublicKey
 
 	// Encode
-	xBytes := publicKey.X.Bytes()
-	yBytes := publicKey.Y.Bytes()
+	publicKeyBytes, err := publicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinateSize := (len(publicKeyBytes) - 1) / 2
+	xBytes := publicKeyBytes[1 : 1+coordinateSize]
+	yBytes := publicKeyBytes[1+coordinateSize:]
 	xStr := base64.RawURLEncoding.EncodeToString(xBytes)
 	yStr := base64.RawURLEncoding.EncodeToString(yBytes)
 
@@ -64,11 +70,12 @@ func TestParseECPublicKey(t *testing.T) {
 		t.Fatalf("Failed to parse EC key: %v", err)
 	}
 
-	if parsedKey.X.Cmp(publicKey.X) != 0 {
-		t.Errorf("X mismatch")
+	parsedKeyBytes, err := parsedKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if parsedKey.Y.Cmp(publicKey.Y) != 0 {
-		t.Errorf("Y mismatch")
+	if !bytes.Equal(parsedKeyBytes, publicKeyBytes) {
+		t.Error("public key mismatch")
 	}
 
 	// Test unsupported curve
